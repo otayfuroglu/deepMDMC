@@ -23,6 +23,9 @@ import argparse
 
 from utilities import calculate_fugacity_with_coolprop
 
+
+
+
 def getBoolStr(string):
     string = string.lower()
     if "true" in string or "yes" in string:
@@ -34,8 +37,25 @@ def getBoolStr(string):
         sys.exit(1)
 
 
+def get_atom_type_pairs_frame(atoms: Atoms) -> dict:
+    """
+    Return a dictionary mapping an index (1..N) to [symbol, mass] pairs
+    for unique elements in an ASE Atoms object.
+    Masses are plain Python floats in amu.
+    """
+    unique = {}
+    for atom in atoms:
+        if atom.symbol not in unique:
+            unique[atom.symbol] = float(atom.mass)
+
+    # enumerate into desired {1: ["X", mass], 2: ["Y", mass], ...} format
+    return {i: [sym, mass] for i, (sym, mass) in enumerate(unique.items(), start=1)}
+
+
+
 parser = argparse.ArgumentParser(description="Give something ...")
 parser.add_argument("-sim_type", type=str, required=True, help="")
+parser.add_argument("-ads_type", type=str, required=False, help="")
 parser.add_argument("-pressure", type=float, required=True, help="")
 parser.add_argument("-temperature", type=float, required=True, help="")
 parser.add_argument("-timestep", type=float, required=True, help="")
@@ -72,6 +92,7 @@ torch.backends.cudnn.allow_tf32 = False
 
 #  temperature = 273 * kelvin
 sim_type = args.sim_type
+ads_type = args.ads_type
 temperature = args.temperature * kelvin
 pressure = args.pressure * bar
 timestep = args.timestep
@@ -101,6 +122,8 @@ vdw_radii = vdw_radii.copy()
 #  vdw_radii[6] = 1.0
 #  vdw_radii[8] = 1.25
 vdw_radii[12] = 1.25
+vdw_radii[27] = 1.25
+vdw_radii[28] = 1.25
 
 #  fugacity = calculate_fugacity_with_coolprop("HEOS", "CO2", temperature, pressure)
 eos_co2 = PREOS.from_name('carbondioxide')
@@ -123,8 +146,9 @@ if not os.path.exists(results_dir):
 #  atom_type_pairs_ads = {"C1": [5, 12.0107], "O1": [6, 15.9994], "O2": [7, 15.9994], "H2": [8, 1.00794]}
 #  print(atom_type_pairs_ads.keys())
 
-atom_type_pairs_frame = {1: ["Mg", 24.3050], 2: ["O", 15.9994],  3: ["C", 12.0107], 4: ["H", 1.00794]}
-atom_type_pairs_ads = {5: ["C", 12.0107], 6: ["O", 15.9994], 7: ["C", 12.0107], 8: ["H", 1.00794]}
+#  atom_type_pairs_frame = {1: ["Mg", 24.3050], 2: ["O", 15.9994],  3: ["C", 12.0107], 4: ["H", 1.00794]}
+
+#  atom_type_pairs_frame = {1: ["Ni", 58.693], 2: ["O", 15.9994],  3: ["C", 12.0107], 4: ["H", 1.00794]}
 #  print([value[0] for value in list(atom_type_pairs_frame.values()) if value[0] == "C"])
 #  atom_type_pairs_ads = {"C": [5, 12.0107], "O": [6, 15.9994]}
 #  masses = {
@@ -137,11 +161,17 @@ atom_type_pairs_ads = {5: ["C", 12.0107], 6: ["O", 15.9994], 7: ["C", 12.0107], 
 #  }
 #  specorder=["Mg", "O", "C", "H"]
 
+# TODO: atom_type_pairs_ads will also done like atom_type_pairs_frame
+atom_type_pairs_ads = {5: ["C", 12.0107], 6: ["O", 15.9994], 7: ["C", 12.0107], 8: ["H", 1.00794]}
+
+
 tdump = 500 * timestep
 pdump = 5000 * timestep
 
 if sim_type != "tmmcmd":
     atoms_frame = read(struc_path)
+    atom_type_pairs_frame = get_atom_type_pairs_frame(atoms_frame)
+
     replica = [1, 1, 1]
     P = [[0, 0, -replica[0]], [0, -replica[1], 0], [-replica[2], 0, 0]]
     atoms_frame = make_supercell(atoms_frame, P)
@@ -182,8 +212,13 @@ if sim_type.lower() == "binary_rigid":
     deep_mdmc.init_gcmc_binary( atoms_ch4, fugacity_ch4, Z_ch4, atoms_co2, fugacity_co2, Z_co2, flex_ads,)
     deep_mdmc.run_gcmc_binary(nmcswap, nmcmoves, binary_ratio)
 elif sim_type.lower() == "rigid":
-    deep_mdmc.init_gcmc(atoms_ch4, fugacity_ch4, Z_ch4, flex_ads,)
-    #  deep_mdmc.init_gcmc(atoms_co2, fugacity_co2, Z_co2, flex_ads,)
+    if ads_type.lower() == "ch4":
+        deep_mdmc.init_gcmc(atoms_ch4, fugacity_ch4, Z_ch4, flex_ads,)
+    elif ads_type.lower() == "co2":
+        deep_mdmc.init_gcmc(atoms_co2, fugacity_co2, Z_co2, flex_ads,)
+    else:
+        print("Error: binary ratio is none")
+        sys.exit(1)
     deep_mdmc.run_gcmc(nmcswap, nmcmoves)
 elif sim_type.lower() == "binary_gcmcmd":
     if binary_ratio is None:
@@ -192,8 +227,8 @@ elif sim_type.lower() == "binary_gcmcmd":
     deep_mdmc.init_md(timestep, atom_type_pairs_frame,
                       atom_type_pairs_ads, units_lmp="metal",
                       tdump=tdump, pdump=pdump, md_type="npt",
-                      opt=True, equ_steps=50000)
-                      #  opt=True, equ_steps=100)
+                      #  opt=True, equ_steps=50000)
+                      opt=True, equ_steps=100)
     #  deep_mdmc.init_gcmc(atoms_ads, Z_ads, flex_ads)
     deep_mdmc.init_gcmc_binary( atoms_ch4, fugacity_ch4, Z_ch4, atoms_co2,
                                fugacity_co2, Z_co2, flex_ads,)
@@ -204,9 +239,13 @@ elif sim_type.lower() == "gcmcmd":
                       tdump=tdump, pdump=pdump, md_type="npt",
                       opt=True, equ_steps=50000)
                       #  opt=True, equ_steps=100)
-    #  deep_mdmc.init_gcmc(atoms_ads, Z_ads, flex_ads)
-    deep_mdmc.init_gcmc(atoms_ch4, fugacity_ch4, Z_ch4, flex_ads,)
-    #  deep_mdmc.init_gcmc(atoms_co2, fugacity_co2, Z_co2, flex_ads,)
+    if ads_type.lower() == "ch4":
+        deep_mdmc.init_gcmc(atoms_ch4, fugacity_ch4, Z_ch4, flex_ads,)
+    elif ads_type.lower() == "co2":
+        deep_mdmc.init_gcmc(atoms_co2, fugacity_co2, Z_co2, flex_ads,)
+    else:
+        print("Error: binary ratio is none")
+        sys.exit(1)
     deep_mdmc.run_gcmcmd(totalsteps, nmdsteps, nmcswap, nmcmoves)
 elif sim_type.lower() == "tmmcmd":
     #  pass
@@ -223,6 +262,7 @@ elif sim_type.lower() == "tmmcmd":
     atoms_frame0 = read("frame0.extxyz")
     atoms_frame = read("loaded_frame1.extxyz")
     Z_ads = int((len(atoms_frame) - len(atoms_frame0)) / len(atoms_ads))
+    atom_type_pairs_frame = get_atom_type_pairs_frame(atoms_frame)
     #  print(N_ads)
     #  quit()
     deep_mdmc = DeepMDMC(model_gcmc_path, model_md_path, results_dir, interval, atoms_frame, atoms_ads, flex_ads,

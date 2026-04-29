@@ -783,6 +783,7 @@ class DeepMDMC():
         Z_ads_1_in_loop = 0
         Z_ads_2_in_loop = 0
         #  print("Start GCMC for %d steps" %ncycles)
+
         for interation in tqdm.trange(ncycles):
             # run GCMC exchanhes and MC moves
 
